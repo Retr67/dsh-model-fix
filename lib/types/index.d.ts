@@ -24,18 +24,18 @@ export interface Config {
     /** Regex tested against the model id; defaults to the muse-spark and gpt-5.6-luna models. */
     modelPattern: string;
     /**
-     * Provider allowlist (route keys, e.g. `opencode-go3`). Empty means every
+     * Provider allowlist (route keys, e.g. `opencode-go`). Empty means every
      * provider the pattern matches.
      */
     providers: string[];
 }
-export declare const Config: z<Schemastery.ObjectS<{
-    modelPattern: z<string, string>;
-    providers: z<string[], string[]>;
-}>, Schemastery.ObjectT<{
-    modelPattern: z<string, string>;
-    providers: z<string[], string[]>;
-}>>;
+export declare const Config: z<Schemastery.ObjectS<NoInfer<{
+    modelPattern: z<string, string, "defined">;
+    providers: z<string[], string[], "defined">;
+}>>, Schemastery.ObjectT<NoInfer<{
+    modelPattern: z<string, string, "defined">;
+    providers: z<string[], string[], "defined">;
+}>>, "plain">;
 /**
  * Fix truncated-stream finishes for matching model requests.
  * @param ctx - plugin context; provides the typed `llm/stream` waterfall.

@@ -91,14 +91,14 @@ test('fixTruncatedStream: normal stop finish passes through untouched', async ()
   assert.deepEqual(out, [...content, stop])
 })
 
-test('fixTruncatedStream: reasoning-only content counts as content', async () => {
+test('fixTruncatedStream: reasoning-only content preserves the failure', async () => {
   const reasoning = [
     { type: 'block-start', index: 0, blockType: 'reasoning' },
     { type: 'reasoning-delta', index: 0, text: 'think…' },
     { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'think…' } },
   ]
   const out = await collect(fixTruncatedStream([...reasoning, transportTruncation]))
-  assert.deepEqual(out.at(-1), { type: 'finish', reason: { kind: 'stop' } })
+  assert.deepEqual(out.at(-1), transportTruncation)
 })
 
 test('fixTruncatedStream: usage chunk before the finish passes through', async () => {
@@ -106,4 +106,55 @@ test('fixTruncatedStream: usage chunk before the finish passes through', async (
   const out = await collect(fixTruncatedStream([...content, usage, transportTruncation]))
   assert.equal(out.at(-2).type, 'usage')
   assert.deepEqual(out.at(-1), { type: 'finish', reason: { kind: 'stop' } })
+})
+
+test('pending text, blank text and tool calls retain errors', async () => {
+  for (const rows of [
+    content.slice(0,2),
+    [{type:'block-end',index:0,block:{type:'text',text:'   '}}],
+    [...content,{type:'tool-call-delta',index:1,argumentsDelta:'{}'}],
+    [...content,{type:'block-end',index:1,block:{type:'tool-call'}}],
+    [...content,{type:'block-start',index:1,blockType:'reasoning'}],
+  ]) {
+    const chunks=[...rows,transportTruncation]
+    assert.deepEqual(await collect(fixTruncatedStream(chunks)), chunks)
+  }
+})
+test('unrelated messages and cancellations pass through', async () => {
+  const abort = AbortSignal.abort()
+  assert.equal((await collect(fixTruncatedStream([...content,transportTruncation], abort))).at(-1),transportTruncation)
+  const other=structuredClone(transportTruncation)
+  other.reason.failure.message='stream ended before response headers'
+  assert.equal(isMissingTerminalEvent(other),false)
+})
+test('preserves replay metadata and closes upstream on repair',async()=>{
+  let closed=false
+  const replayState={sample:true}
+  async function* source() {
+    try {yield* content; yield {...transportTruncation,replayState}}
+    finally {closed=true}
+  }
+  assert.deepEqual((await collect(fixTruncatedStream(source()))).at(-1),{type:'finish',reason:{kind:'stop'},replayState})
+  assert.ok(closed)
+})
+test('Cordis entry respects provider and model selection',async()=>{
+  const {apply}=await import('../lib/index.js')
+  let hook, warning
+  const host={on(event,fn){assert.equal(event,'llm/stream');hook=fn},logger:{warn(s){warning=s}}}
+  apply(host,{modelPattern:'[',providers:[]})
+  assert.ok(warning)
+  assert.equal(hook,undefined)
+  apply(host,{modelPattern:'^muse-spark',providers:['test']})
+  for (const [provider,model,expected] of [['test','muse-spark-1','stop'],['other','muse-spark-1','error'],['test','different','error']]) {
+    const out=await collect(hook({provider,model},()=>[...content,transportTruncation]))
+    assert.equal(out.at(-1).reason.kind,expected)
+  }
+})
+
+test('DSH pi-ai thrown STREAM_CLOSED is repaired only after a complete text block',async()=>{
+  const error=Object.assign(Error('pi-ai event stream ended without done/error'),{code:'STREAM_CLOSED'})
+  async function* stream(rows) { yield* rows; throw error }
+  assert.equal((await collect(fixTruncatedStream(stream(content)))).at(-1).reason.kind,'stop')
+  await assert.rejects(collect(fixTruncatedStream(stream(content.slice(0,2)))),e=>e===error)
+  await assert.rejects(collect(fixTruncatedStream(stream(content),AbortSignal.abort())),e=>e===error)
 })

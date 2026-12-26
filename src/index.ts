@@ -30,7 +30,7 @@ export interface Config {
   /** Regex tested against the model id; defaults to the muse-spark and gpt-5.6-luna models. */
   modelPattern: string
   /**
-   * Provider allowlist (route keys, e.g. `opencode-go3`). Empty means every
+   * Provider allowlist (route keys, e.g. `opencode-go`). Empty means every
    * provider the pattern matches.
    */
   providers: string[]
@@ -47,12 +47,20 @@ export const Config = z.object({
  * @param config - resolved plugin configuration.
  */
 export function apply(ctx: Context, config: Config) {
-  // Compile eagerly so a bad pattern fails at load, not on the first request.
-  const modelPattern = new RegExp(config.modelPattern)
-  const providers = new Set(config.providers)
+  // Disable only this optional fix if a local expression is malformed.
+  let modelPattern: RegExp
+  try {
+    const pattern = config?.modelPattern ?? '^(muse-spark|gpt-5\\.6-luna)'
+    if (typeof pattern !== 'string' || pattern.length > 256 || !pattern.trim()) throw new Error()
+    modelPattern = new RegExp(pattern)
+  } catch {
+    ctx.logger?.warn?.('[model-fix] 模型匹配规则无效，已跳过修复。请检查 modelPattern。')
+    return
+  }
+  const providers = new Set(config?.providers ?? [])
   ctx.on('llm/stream', (options, next) => {
     if (providers.size > 0 && !providers.has(options.provider)) return next()
-    if (!modelPattern.test(options.model)) return next()
-    return fixTruncatedStream(next())
+    if (options.model.length > 256 || !modelPattern.test(options.model)) return next()
+    return fixTruncatedStream(next(), options.signal)
   })
 }

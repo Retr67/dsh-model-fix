@@ -30,10 +30,7 @@ const TRUNCATION_CODES = new Set(['TRANSPORT', 'STREAM_CLOSED'])
  * terminal event arrived. Matched deliberately narrowly so a genuine network
  * drop (also TRANSPORT) is never mistaken for this defect.
  */
-const TRUNCATION_MESSAGE = /stream ended (?:before|without)|without finish_reason/i
-
-/** Content-bearing chunk types; presence of any of them means the turn produced output. */
-const CONTENT_CHUNK_TYPES = new Set(['text-delta', 'reasoning-delta', 'tool-call-delta'])
+const TRUNCATION_MESSAGE = /^(?:(?:pi-ai )?event )?stream ended (?:without (?:finish_reason|done\/error|a terminal event|\[DONE\])|before (?:a |the )?terminal event)[.!]?$/i
 
 /**
  * True when a finish chunk is the missing-terminal-event defect: an error
@@ -45,7 +42,7 @@ const CONTENT_CHUNK_TYPES = new Set(['text-delta', 'reasoning-delta', 'tool-call
 export function isMissingTerminalEvent(chunk: StreamChunk): boolean {
   if (chunk.type !== 'finish' || chunk.reason.kind !== 'error') return false
   const { code, message } = chunk.reason.failure
-  return TRUNCATION_CODES.has(code) && TRUNCATION_MESSAGE.test(message)
+  return TRUNCATION_CODES.has(code) && typeof message === 'string' && TRUNCATION_MESSAGE.test(message.trim())
 }
 
 /**
@@ -54,19 +51,57 @@ export function isMissingTerminalEvent(chunk: StreamChunk): boolean {
  * or ends with the defect; in the defect case a stop finish is emitted
  * instead of the error. Streams that produced no content keep their error —
  * an empty turn is a real failure, not a truncation artifact.
- * @param upstream - the adapter chunk stream (from the `llm/stream` next()).
+ * @param upstream - the adapter chunk stream.
+ * @param signal - a cancelled request must keep its original outcome.
  * @returns the corrected chunk stream.
  */
-export async function* fixTruncatedStream(upstream: AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk> {
-  let sawContent = false
-  for await (const chunk of upstream) {
-    if (CONTENT_CHUNK_TYPES.has(chunk.type)) {
-      sawContent = true
+export async function* fixTruncatedStream(
+  upstream: AsyncIterable<StreamChunk>,
+  signal?: AbortSignal,
+): AsyncIterable<StreamChunk> {
+  // block-end contains the authoritative text. Never infer completion from
+  // reasoning alone, pending tool arguments, or an unfinished text block.
+  const pending = new Set<number>()
+  let visible = false
+  let hasTool = false
+  const canRepair = () => visible && !hasTool && !signal?.aborted && pending.size === 0
+  let finished = false
+  try {
+    for await (const chunk of upstream) {
+      switch (chunk.type) {
+        case 'block-start':
+          if (chunk.blockType === 'tool-call') hasTool = true
+          pending.add(chunk.index)
+          break
+        case 'tool-call-delta':
+          hasTool = true
+          break
+        case 'text-delta':
+        case 'reasoning-delta':
+          pending.add(chunk.index)
+          break
+        case 'block-end':
+          pending.delete(chunk.index)
+          if (chunk.block.type === 'tool-call') hasTool = true
+          if (chunk.block.type === 'text' && chunk.block.text.trim()) visible = true
+          break
+        case 'finish':
+          finished = true
+          if (canRepair() && isMissingTerminalEvent(chunk)) {
+            yield { ...chunk, reason: { kind: 'stop' } }
+            return
+          }
+          break
+      }
+      yield chunk
     }
-    if (isMissingTerminalEvent(chunk) && sawContent) {
+  } catch (error) {
+    // pi-ai can throw STREAM_CLOSED rather than yielding an error finish.
+    if (!finished && canRepair() && error instanceof Error && 'code' in error &&
+        error.code === 'STREAM_CLOSED' && error.message === 'pi-ai event stream ended without done/error') {
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
     }
-    yield chunk
+    throw error
   }
 }

@@ -2,13 +2,14 @@
  * Stream-termination fix for models whose provider never emits a terminal
  * event.
  *
- * The opencode aggregator's `muse-spark-1.2` implementation streams content
- * chunks but neither sends a chunk carrying `finish_reason` nor a `[DONE]`
- * marker; the wire simply closes. pi-ai's openai-completions provider turns
- * that into an `error` event ("Stream ended without finish_reason"), which
- * llm-pi-ai maps to a TRANSPORT finish — so every turn produced content and
- * then failed, and the agent-level retry policy (TRANSPORT is in the default
- * retryable set) re-ran the whole step up to `maxRetries` times.
+ * The opencode aggregator's `muse-spark-1.2` / `gpt-5.6-luna`
+ * implementations stream content chunks but neither send a chunk carrying
+ * `finish_reason` nor a `[DONE]` marker; the wire simply closes. pi-ai's
+ * openai-completions provider turns that into an `error` event ("Stream
+ * ended without finish_reason"), which llm-pi-ai maps to a TRANSPORT finish
+ * — so every turn produced content and then failed, and the agent-level
+ * retry policy (TRANSPORT is in the default retryable set) re-ran the whole
+ * step up to `maxRetries` times.
  *
  * This module converts exactly that failure into a clean `stop` finish, but
  * only when the stream already delivered content. A genuine mid-stream
@@ -33,7 +34,8 @@ export declare function isMissingTerminalEvent(chunk: StreamChunk): boolean;
  * or ends with the defect; in the defect case a stop finish is emitted
  * instead of the error. Streams that produced no content keep their error —
  * an empty turn is a real failure, not a truncation artifact.
- * @param upstream - the adapter chunk stream (from the `llm/stream` next()).
+ * @param upstream - the adapter chunk stream.
+ * @param signal - a cancelled request must keep its original outcome.
  * @returns the corrected chunk stream.
  */
-export declare function fixTruncatedStream(upstream: AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk>;
+export declare function fixTruncatedStream(upstream: AsyncIterable<StreamChunk>, signal?: AbortSignal): AsyncIterable<StreamChunk>;
